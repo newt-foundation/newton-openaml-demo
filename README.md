@@ -119,13 +119,13 @@ Requires Node 20 or newer.
 git clone https://github.com/newt-foundation/newton-openaml-demo.git
 cd newton-openaml-demo
 npm install
-cp .env.local.example .env.local   # add your NEWTON_API_KEY
+cp .env.local.example .env.local   # add your NEWTON_SIGNER_KEY
 npm run dev
 ```
 
-`NEWTON_API_KEY` comes from the Newton dashboard and stays on the server. Its
-account's wallet must own the clients it submits to, so to run checks against
-your own key, deploy your own policy and clients first (see below). Client
+`NEWTON_SIGNER_KEY` is the private key that signs each gateway request and
+stays on the server. Its wallet must own the clients it submits to, so to run
+checks against your own key, deploy your own policy and clients first (see below). Client
 addresses are read from `policy/out/clients.sepolia.json`, not from environment
 variables.
 
