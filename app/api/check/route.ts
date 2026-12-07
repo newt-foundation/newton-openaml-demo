@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { signNewtonRequest } from "@newton-xyz/sdk";
+import { privateKeyToAccount } from "viem/accounts";
 import { clientKey, rateLimit } from "@/lib/rate-limit";
 import { wasmArgsFor } from "@/lib/policy-set";
 import { extractAllow, extractTaskId } from "@/lib/verdict";
@@ -60,24 +62,30 @@ function hexEncodeJson(obj: unknown): string {
   return "0x" + Buffer.from(JSON.stringify(obj), "utf8").toString("hex");
 }
 
-async function submit(apiKey: string, client: string, to: string, from: string): Promise<Submitted> {
+async function submit(signerKey: `0x${string}`, client: string, to: string, from: string): Promise<Submitted> {
   const entry = hexEncodeJson({ to, from });
   const wasmArgs = (await wasmArgsFor(client, entry)) ?? [entry];
+  // The signature covers the exact body sent, so it is built once and reused.
+  const rpcBody = JSON.stringify({
+    jsonrpc: "2.0",
+    id: crypto.randomUUID(),
+    method: "newt_createTask",
+    params: {
+      chain_id: CHAIN_ID,
+      policy_client: client,
+      intent: { from, to, value: "0x0", data: "0x", chain_id: "0x" + CHAIN_ID.toString(16), function_signature: "0x" },
+      wasm_args: wasmArgs,
+    },
+  });
   try {
     const res = await fetch(GATEWAY, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: crypto.randomUUID(),
-        method: "newt_createTask",
-        params: {
-          chain_id: CHAIN_ID,
-          policy_client: client,
-          intent: { from, to, value: "0x0", data: "0x", chain_id: "0x" + CHAIN_ID.toString(16), function_signature: "0x" },
-          wasm_args: wasmArgs,
-        },
-      }),
+      headers: {
+        "Content-Type": "application/json",
+        "X-Newton-Auth": await signNewtonRequest(privateKeyToAccount(signerKey),
+          { method: "newt_createTask", body: rpcBody, chainId: CHAIN_ID }),
+      },
+      body: rpcBody,
       signal: AbortSignal.timeout(55_000),
     });
     const text = await res.text();
@@ -114,9 +122,9 @@ export async function POST(req: NextRequest) {
     return fail(`Too many checks. Try again in ${limited.retryAfter}s.`, 429, { "retry-after": String(limited.retryAfter) });
   }
 
-  const apiKey = process.env.NEWTON_API_KEY;
-  if (!apiKey) {
-    console.error("[check] misconfigured: NEWTON_API_KEY is not set");
+  const signerKey = process.env.NEWTON_SIGNER_KEY?.trim() as `0x${string}` | undefined;
+  if (!signerKey || !/^0x[0-9a-fA-F]{64}$/.test(signerKey)) {
+    console.error("[check] misconfigured: NEWTON_SIGNER_KEY is", signerKey ? "not a 0x-prefixed 32-byte key" : "not set");
     return fail("Screening is not configured on this deployment.", 500);
   }
 
@@ -146,7 +154,7 @@ export async function POST(req: NextRequest) {
   // A fresh random sender unless one is given, so only the recipient can cause a denial.
   const from = (body.from as string | undefined) ?? "0x" + Buffer.from(crypto.getRandomValues(new Uint8Array(20))).toString("hex");
 
-  const [v, listing] = await Promise.all([submit(apiKey, client, to, from), lookup([to, from]).catch(() => null)]);
+  const [v, listing] = await Promise.all([submit(signerKey, client, to, from), lookup([to, from]).catch(() => null)]);
 
   const pair = listing ? { to: listing[0], from: listing[1] } : null;
   const verdict: Side = { ...v, failClosed: failedClosed(v.allowed, v.denies, deny, pair) };
